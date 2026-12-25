@@ -520,3 +520,56 @@ async def test_connections_rejects_unknown_state(monkeypatch):
     with pytest.raises(_SCHEMA_ERRORS):
         await mcp.call_tool("local_connections", {"state": "closed"})
     assert calls == []
+
+
+# ---------------------------------------------------------------------------
+# IPv6 on macOS / colour codes on Linux
+# ---------------------------------------------------------------------------
+
+
+def _on_linux(monkeypatch) -> None:
+    monkeypatch.setattr(local_mod, "_IS_WINDOWS", False)
+    monkeypatch.setattr(local_mod, "_IS_LINUX", True)
+    monkeypatch.setattr(local_mod, "_IS_MACOS", False)
+
+
+@pytest.mark.parametrize("host", ["::1", "[2606:4700:4700::1111]", "fe80::1%en0"])
+async def test_macos_ipv6_literals_use_v6_binaries(monkeypatch, host):
+    # macOS ping/traceroute are IPv4-only and fail with "Unknown host".
+    _on_macos(monkeypatch)
+    _binaries_present(monkeypatch)
+    calls = _capture_run(monkeypatch)
+    await mcp.call_tool("local_ping", {"host": host, "count": 2})
+    await mcp.call_tool("local_traceroute", {"host": host})
+    bare = host.strip("[]")
+    # No -W: in ping6 it is an unrelated option, not a timeout.
+    assert calls[0] == ["ping6", "-c", "2", bare]
+    assert calls[1] == ["traceroute6", "-m", "30", bare]
+
+
+@pytest.mark.parametrize("host", ["1.1.1.1", "example.com"])
+async def test_macos_other_hosts_keep_v4_binaries(monkeypatch, host):
+    _on_macos(monkeypatch)
+    _binaries_present(monkeypatch)
+    calls = _capture_run(monkeypatch)
+    await mcp.call_tool("local_ping", {"host": host})
+    await mcp.call_tool("local_traceroute", {"host": host})
+    assert [c[0] for c in calls] == ["ping", "traceroute"]
+
+
+async def test_linux_ipv6_literals_use_the_normal_binaries(monkeypatch):
+    _on_linux(monkeypatch)
+    _binaries_present(monkeypatch)
+    calls = _capture_run(monkeypatch)
+    await mcp.call_tool("local_ping", {"host": "::1"})
+    await mcp.call_tool("local_traceroute", {"host": "::1"})
+    assert [c[0] for c in calls] == ["ping", "traceroute"]
+
+
+async def test_linux_interfaces_does_not_force_colour(monkeypatch):
+    # `ip -c` emits ANSI escapes even when stdout is a pipe.
+    _on_linux(monkeypatch)
+    _binaries_present(monkeypatch)
+    calls = _capture_run(monkeypatch)
+    await mcp.call_tool("local_interfaces", {})
+    assert calls == [["ip", "addr"]]

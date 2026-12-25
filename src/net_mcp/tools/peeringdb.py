@@ -32,6 +32,8 @@ _MAX_ASN = 4_294_967_295
 _MAX_IX_RESULTS = 20
 _MAX_FAC_RESULTS = 30
 _MAX_MEMBERS = 100
+# Large content networks have 400+ IX ports; uncapped, one record runs past 60 KB.
+_MAX_EXCHANGES = 100
 
 _NETIXLAN_FIELDS = "ix_id,asn,name,ipaddr4,ipaddr6,speed,is_rs_peer"
 
@@ -108,7 +110,14 @@ class PeeringNetwork(BaseModel):
     )
     exchanges: list[PeeringExchange] = Field(
         default_factory=list,
-        description="Every IX presence the network has registered, with LAN addresses and port speed.",
+        description=(
+            "IX ports the network has registered, with LAN addresses and port speed; "
+            f"fastest ports first, capped at {_MAX_EXCHANGES}. An IX appears once per port."
+        ),
+    )
+    total_exchanges: int = Field(
+        default=0,
+        description="Total IX ports registered, even if `exchanges` is truncated.",
     )
 
 
@@ -116,6 +125,9 @@ class PeeringNetworkResult(BaseModel):
     query_asn: int = Field(description="The ASN that was looked up.")
     network: PeeringNetwork | None = Field(
         description="Matching PeeringDB record, or null if the ASN has no PeeringDB entry."
+    )
+    note: str = Field(
+        default="", description="Set when the exchange list was truncated."
     )
     source: str = Field(default="PeeringDB", description="Data source name.")
     error: str | None = Field(default=None, description=_ERROR_FIELD_DESC)
@@ -218,10 +230,14 @@ def register_peeringdb_tools(mcp: FastMCP) -> None:
     ) -> PeeringNetworkResult:
         """Look up a network in PeeringDB by ASN.
 
-        Returns peering policy, network type, IRR as-set, website, and every
-        IXP where the network peers (with LAN addresses, port speeds, and
+        Returns peering policy, network type, IRR as-set, website, and the
+        IXPs where the network peers (with LAN addresses, port speeds, and
         route-server participation). Useful for understanding a network's
         peering footprint and how to reach it.
+
+        At most 100 exchange entries are returned, fastest ports first;
+        `total_exchanges` is the full count and `note` says when the list was
+        truncated, so a missing exchange is not proof of absence in that case.
 
         Data source: PeeringDB (two requests: the net record, then its
         netixlan entries). A null `network` with no `error` means the ASN has
@@ -274,6 +290,8 @@ def register_peeringdb_tools(mcp: FastMCP) -> None:
                     )
                     for entry in ix_data.get("data") or []
                 ]
+                # Stable sort: when truncated, the biggest ports are what survives.
+                exchanges.sort(key=lambda ix: ix.speed_mbps, reverse=True)
 
         network = PeeringNetwork(
             asn=_int(net.get("asn"), asn),
@@ -285,9 +303,18 @@ def register_peeringdb_tools(mcp: FastMCP) -> None:
             peering_policy=_str(net.get("policy_general")),
             ipv4_prefixes=_int(net.get("info_prefixes4")),
             ipv6_prefixes=_int(net.get("info_prefixes6")),
-            exchanges=exchanges,
+            exchanges=exchanges[:_MAX_EXCHANGES],
+            total_exchanges=len(exchanges),
         )
-        return PeeringNetworkResult(query_asn=asn, network=network, error=error)
+        note = ""
+        if len(exchanges) > _MAX_EXCHANGES:
+            note = (
+                f"Showing the {_MAX_EXCHANGES} fastest of {len(exchanges)} registered "
+                "IX ports; an exchange missing from this list may still be present."
+            )
+        return PeeringNetworkResult(
+            query_asn=asn, network=network, note=note, error=error
+        )
 
     @mcp.tool(tags={"peeringdb", "peering"})
     def peeringdb_ix(

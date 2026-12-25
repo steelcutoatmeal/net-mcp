@@ -172,3 +172,37 @@ async def test_subnet_split_ipv6_huge_total_is_decimal_string():
     assert data["total"] == str(2**80)
     assert isinstance(data["total"], str)
     assert len(data["subnets"]) == 256
+
+
+@pytest.mark.parametrize(
+    ("query", "rfc"),
+    [
+        ("3fff::1", "RFC 9637"),
+        ("5f00::/16", "RFC 9602"),
+        ("100:0:0:1::1", "RFC 9780"),
+    ],
+)
+async def test_bogon_check_recent_iana_special_purpose_blocks(query, rfc):
+    data = await _call("bogon_check", {"query": query})
+    assert data["is_bogon"] is True
+    assert len(data["matches"]) == 1 and rfc in data["matches"][0]
+
+
+@pytest.mark.parametrize("query", ["4000::1", "fec0::/10", "8000::/1"])
+async def test_bogon_check_ipv6_outside_global_unicast(query):
+    data = await _call("bogon_check", {"query": query})
+    assert data["is_bogon"] is True
+    assert "2000::/3" in data["matches"][0]
+
+
+@pytest.mark.parametrize("query", ["2606:4700::/32", "2a00:1450::1", "2000::/3"])
+async def test_bogon_check_ipv6_global_unicast_not_flagged(query):
+    data = await _call("bogon_check", {"query": query})
+    assert data["is_bogon"] is False
+    assert data["matches"] == []
+
+
+async def test_bogon_check_ipv6_default_route_is_partial_overlap():
+    data = await _call("bogon_check", {"query": "::/0"})
+    assert data["is_bogon"] is False
+    assert "outside 2000::/3" in data["detail"]

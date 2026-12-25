@@ -97,6 +97,14 @@ def _validate_host(value: str) -> str:
     return value
 
 
+def _is_ipv6_literal(host: str) -> bool:
+    """True for an IPv6 address (optionally with a %zone); expects a validated host."""
+    try:
+        return ipaddress.ip_address(host).version == 6
+    except ValueError:
+        return False
+
+
 def _validate_dns_name(value: str) -> str:
     """Validate a DNS query name for dig/nslookup (underscores allowed)."""
     value = value.strip()
@@ -417,6 +425,8 @@ def register_local_tools(mcp: FastMCP) -> None:
         Sends ICMP echo requests and reports round-trip time, packet loss,
         and latency statistics. Does not require admin privileges. Invalid
         hosts are reported in the result's error field rather than raised.
+        On macOS an IPv6 literal is pinged with ping6, which ignores `timeout`
+        as a per-reply wait.
         """
         try:
             host = _validate_host(host)
@@ -426,6 +436,10 @@ def register_local_tools(mcp: FastMCP) -> None:
         if _IS_WINDOWS:
             # Windows ping: -w is the per-reply timeout in milliseconds.
             cmd = ["ping", "-n", str(count), "-w", str(timeout * 1000), host]
+        elif _IS_MACOS and _is_ipv6_literal(host):
+            # macOS ping is IPv4-only. ping6 has no per-reply timeout (its -W is
+            # an unrelated option), so only the overall time limit below applies.
+            cmd = ["ping6", "-c", str(count), host]
         elif _IS_MACOS:
             # macOS/BSD ping: -W is the per-packet wait in MILLISECONDS. Passing
             # seconds here (e.g. -W 5) waits only 5ms, so any reply slower than
@@ -465,10 +479,14 @@ def register_local_tools(mcp: FastMCP) -> None:
         if _IS_WINDOWS:
             cmd = ["tracert", "-h", str(max_hops), host]
         else:
-            tr = _find_cmd("traceroute")
+            # macOS traceroute is IPv4-only; IPv6 literals need traceroute6.
+            binary = (
+                "traceroute6" if _IS_MACOS and _is_ipv6_literal(host) else "traceroute"
+            )
+            tr = _find_cmd(binary)
             if not tr:
                 return _missing_result(
-                    "traceroute",
+                    binary,
                     "Install with: brew install traceroute (macOS) or "
                     "apt install traceroute (Linux)",
                 )
@@ -592,7 +610,8 @@ def register_local_tools(mcp: FastMCP) -> None:
             cmd = ["ipconfig", "/all"]
         elif _IS_LINUX:
             ip_cmd = _find_cmd("ip")
-            cmd = [ip_cmd, "-c", "addr"] if ip_cmd else ["ifconfig", "-a"]
+            # No -c: it forces ANSI colour codes even when stdout is not a terminal.
+            cmd = [ip_cmd, "addr"] if ip_cmd else ["ifconfig", "-a"]
         else:
             cmd = ["ifconfig"]
 

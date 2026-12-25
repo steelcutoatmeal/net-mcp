@@ -114,7 +114,9 @@ def register_rpki_tools(mcp: FastMCP) -> None:
 
         For an ASN query only the first 50 announced prefixes are scanned
         (large ASes announce thousands); `note` says when that cap applied.
-        Data source: RIPEstat. `error` is set if RIPEstat could not be reached.
+        Data source: RIPEstat. `error` is set if RIPEstat could not be reached,
+        including when only some of the per-prefix lookups failed, in which case
+        the ROAs that were found are still returned.
         """
         query = query.strip()
         if query.upper().startswith("AS") and query[2:].isdigit():
@@ -155,14 +157,17 @@ def register_rpki_tools(mcp: FastMCP) -> None:
                 # blows past any MCP client timeout; a thread pool bounds the
                 # wall-clock to a few batches.
                 all_roas: list[ROA] = []
+                failures: list[str] = []
                 if targets:
                     with ThreadPoolExecutor(
                         max_workers=min(_ROA_LOOKUP_WORKERS, len(targets))
                     ) as pool:
-                        for roas in pool.map(
+                        for roas, failure in pool.map(
                             lambda pfx: _roas_for_prefix(query, pfx), targets
                         ):
                             all_roas.extend(roas)
+                            if failure:
+                                failures.append(failure)
 
                 # Deduplicate
                 seen = set()
@@ -173,8 +178,19 @@ def register_rpki_tools(mcp: FastMCP) -> None:
                         seen.add(key)
                         unique_roas.append(roa)
 
+                error = None
+                if failures:
+                    error = (
+                        f"{len(failures)} of {len(targets)} per-prefix RIPEstat "
+                        f"lookups failed, so ROAs may be missing: {failures[0]}"
+                    )
+
                 return ROALookupResult(
-                    query=query, roas=unique_roas, total=len(unique_roas), note=note
+                    query=query,
+                    roas=unique_roas,
+                    total=len(unique_roas),
+                    note=note,
+                    error=error,
                 )
 
         except Exception as exc:
@@ -405,18 +421,22 @@ def _validate_cloudflare(prefix: str, origin_asn: int) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def _roas_for_prefix(query: str, prefix: str) -> list[ROA]:
-    """Fetch the validating ROAs for one (ASN, prefix) pair. Never raises."""
+def _roas_for_prefix(query: str, prefix: str) -> tuple[list[ROA], str | None]:
+    """Fetch the validating ROAs for one (ASN, prefix) pair. Never raises.
+
+    Returns (roas, error) so one failed prefix does not abort the scan but is
+    still reported rather than looking like "no ROAs".
+    """
     try:
         d = ripestat_get(
             "rpki-validation/data.json",
             params={"resource": query, "prefix": prefix},
             timeout=_ROA_LOOKUP_TIMEOUT,
         ).get("data", {})
-        return _parse_roas(d.get("validating_roas", []))
+        return _parse_roas(d.get("validating_roas", [])), None
     except Exception as exc:
         logger.warning("RIPEstat ROA fetch failed for %s: %s", prefix, exc)
-        return []
+        return [], f"{prefix}: {exc}"
 
 
 def _parse_roas(vrps: list[dict]) -> list[ROA]:

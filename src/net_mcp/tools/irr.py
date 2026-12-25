@@ -49,6 +49,11 @@ _MAX_WHOIS_RESPONSE_BYTES = 8 * 1024 * 1024
 # AS-SET recursion bounds
 _MAX_SET_DEPTH = 6
 _MAX_SET_MEMBERS = 20000
+
+# Max member ASNs returned by irr_as_set_expand. Expansion still walks the whole
+# set (up to the bounds above) so `total` reports the real size of the cone.
+_MAX_MEMBERS_RETURNED = 1000
+
 _ASN_RE = re.compile(r"^AS\d+$", re.IGNORECASE)
 
 # Accepts 'AS13335', 'as13335', or a bare '13335' for normalisation to 'ASnnn'.
@@ -173,10 +178,19 @@ class IRRAsSetResult(BaseModel):
     as_set: str = Field(description="AS-SET name that was expanded (upper-cased)")
     members: list[str] = Field(
         default_factory=list,
-        description="Sorted, de-duplicated member ASNs after recursive expansion",
+        description=(
+            "De-duplicated member ASNs after recursive expansion, in numeric order, "
+            f"capped at {_MAX_MEMBERS_RETURNED}; `total` holds the uncapped count"
+        ),
     )
-    total: int = Field(description="Number of member ASNs")
+    total: int = Field(
+        description="Number of member ASNs found, even if `members` is truncated"
+    )
     source: str = Field(description="Registry queried (e.g. 'radb')")
+    note: str = Field(
+        default="",
+        description="Set when the member list was truncated or expansion hit its size limit",
+    )
     error: str | None = Field(
         default=None,
         description="Set when the whois query failed; other fields may be empty or partial.",
@@ -326,8 +340,10 @@ def register_irr_tools(mcp: FastMCP) -> None:
         The name must look like an RPSL set ('AS-...', 'RS-...', or a
         hierarchical 'AS13335:AS-...' name); bare ASNs are rejected.
         Recursion is bounded (6 levels deep, 20000 ASNs) to keep very large
-        transit cones from running unbounded. If any lookup during expansion
-        fails, `error` is set and the members collected so far are returned.
+        transit cones from running unbounded. At most 1000 members are
+        returned; `total` is the number found and `note` says when the list was
+        truncated. If any lookup during expansion fails, `error` is set and the
+        members collected so far are returned.
         """
         source_key = _resolve_source(source)
         set_name = _validate_set_name(as_set)
@@ -337,11 +353,26 @@ def register_irr_tools(mcp: FastMCP) -> None:
         errors: list[str] = []
         _expand_as_set(IRR_SERVERS[source_key], set_name, visited, members, errors)
 
+        notes: list[str] = []
+        if len(members) > _MAX_MEMBERS_RETURNED:
+            notes.append(
+                f"Showing the {_MAX_MEMBERS_RETURNED} lowest-numbered of "
+                f"{len(members)} member ASNs."
+            )
+        if len(members) >= _MAX_SET_MEMBERS:
+            notes.append(
+                f"Expansion stopped at its {_MAX_SET_MEMBERS}-ASN limit, so the set "
+                "is larger than `total`."
+            )
+
         return IRRAsSetResult(
             as_set=set_name,
-            members=sorted(members),
+            # Numeric order, not lexicographic ('AS100' before 'AS20'), so the
+            # truncated list is a predictable slice.
+            members=sorted(members, key=lambda a: int(a[2:]))[:_MAX_MEMBERS_RETURNED],
             total=len(members),
             source=source_key,
+            note=" ".join(notes),
             error="; ".join(errors) or None,
         )
 

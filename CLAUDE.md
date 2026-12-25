@@ -48,7 +48,7 @@ asyncio.run(main())
 
 **Data source order is per tool, and the tool docstring must state it.** The usual order is RIPEstat, then Cloudflare Radar (token), then bgproutes.io (key), then bgp.tools. Exceptions: `bgp_prefix_origin` queries Cloudflare first (it carries RPKI status); the bgp.tools full table is only fetched when RIPEstat itself failed, not when the prefix is simply unrouted; ASPA and hijack/leak tools are Cloudflare-only.
 
-**Output caps.** Any list that can be large is capped (`_ROUTE_CAP`, `_ASN_PREFIX_CAP`, `_MRT_FILE_CAP`, `_ASPA_OBJECT_CAP`, IRR 200 objects) and the model reports the true count in `total` and explains truncation in `note` or `tip`. Keep that pattern for new tools and mention the cap in the docstring.
+**Output caps.** Any list that can be large is capped (`_ROUTE_CAP`, `_ASN_PREFIX_CAP`, `_MRT_FILE_CAP`, `_ASPA_OBJECT_CAP`, PeeringDB `_MAX_EXCHANGES`, IRR 200 objects / 1000 AS-SET members) and the model reports the true count in `total` and explains truncation in `note` or `tip`. Keep that pattern for new tools and mention the cap in the docstring.
 
 **Docstrings and `Field(description=...)` are the LLM's only documentation.** Every tool parameter and every model field needs a description. Tool docstrings say what the tool returns, when to use it over a sibling tool, which sources it uses in what order, and any cap.
 

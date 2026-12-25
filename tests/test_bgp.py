@@ -184,7 +184,7 @@ async def test_bgp_asn_info_caps_prefix_lists(monkeypatch):
     v6 = [f"2001:db8:{i:x}::/48" for i in range(150)]
     monkeypatch.setattr(bgp, "_get_as_name", lambda asn: "TESTAS")
     monkeypatch.setattr(bgp, "_get_announced_prefixes", lambda asn: (v4, v6, None))
-    monkeypatch.setattr(bgp, "_get_upstreams", lambda asn: [1, 2])
+    monkeypatch.setattr(bgp, "_get_upstreams", lambda asn: ([1, 2], None))
 
     res = await mcp.call_tool("bgp_asn_info", {"asn": 64500})
     data = res.structured_content
@@ -199,10 +199,64 @@ async def test_bgp_asn_info_small_as_not_truncated(monkeypatch):
     monkeypatch.setattr(
         bgp, "_get_announced_prefixes", lambda asn: (["1.1.1.0/24"], [], None)
     )
-    monkeypatch.setattr(bgp, "_get_upstreams", lambda asn: [])
+    monkeypatch.setattr(bgp, "_get_upstreams", lambda asn: ([], None))
 
     res = await mcp.call_tool("bgp_asn_info", {"asn": 64501})
     data = res.structured_content
     assert data["prefixes_v4"] == ["1.1.1.0/24"]
     assert data["total_prefixes"] == 1
     assert data["note"] == ""
+
+
+async def test_bgp_asn_info_reports_upstream_lookup_failure(monkeypatch):
+    # An empty upstream list must be distinguishable from a failed lookup.
+    def fake(path, **k):
+        if "neighbours" in path:
+            raise RuntimeError("HTTP 503")
+        return {"data": {"holder": "X", "prefixes": [{"prefix": "1.1.1.0/24"}]}}
+
+    monkeypatch.setattr(bgp, "ripestat_get", fake)
+    monkeypatch.setattr(bgp, "_get_bgproutes_key", lambda: None)
+
+    data = (await mcp.call_tool("bgp_asn_info", {"asn": 13335})).structured_content
+    assert data["prefixes_v4"] == ["1.1.1.0/24"]  # the part that worked is kept
+    assert data["upstream_asns"] == []
+    assert "asn-neighbours" in data["error"] and "HTTP 503" in data["error"]
+
+
+def test_get_upstreams_fallback_success_clears_error(monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("HTTP 503")
+
+    monkeypatch.setattr(bgp, "ripestat_get", boom)
+    monkeypatch.setattr(bgp, "_get_bgproutes_key", lambda: "key")
+    monkeypatch.setattr(bgp, "_bgproutes_get_topology", lambda key, asn: [174, 3356])
+    assert bgp._get_upstreams(13335) == ([174, 3356], None)
+
+
+def test_get_upstreams_none_found_is_not_an_error(monkeypatch):
+    monkeypatch.setattr(
+        bgp, "ripestat_get", lambda *a, **k: {"data": {"neighbours": []}}
+    )
+    monkeypatch.setattr(bgp, "_get_bgproutes_key", lambda: None)
+    assert bgp._get_upstreams(64500) == ([], None)
+
+
+async def test_bgp_hijacks_default_confidence_fits_cloudflare_scale(monkeypatch):
+    # Cloudflare calls 8+ high, so the old default of 50 filtered out everything.
+    sent = []
+
+    def fake(path, params=None, **k):
+        sent.append(params)
+        events = [{"id": 1, "confidence_score": 9, "hijacker_asn": 64500}]
+        kept = [e for e in events if e["confidence_score"] >= params["minConfidence"]]
+        return {"success": True, "result": {"events": kept}}
+
+    monkeypatch.setattr(bgp, "cloudflare_get", fake)
+
+    data = (await mcp.call_tool("bgp_hijacks", {})).structured_content
+    assert sent[0]["minConfidence"] == 5
+    assert [e["confidence_score"] for e in data["events"]] == [9]
+
+    await mcp.call_tool("bgp_hijacks", {"min_confidence": 8})
+    assert sent[1]["minConfidence"] == 8

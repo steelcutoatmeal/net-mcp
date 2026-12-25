@@ -527,3 +527,29 @@ async def test_ix_member_fetch_failure_keeps_exchange_list(monkeypatch):
     assert data["error"] is not None
     assert "429" in data["error"]
     assert "member list for 'DE-CIX Frankfurt' missing" in data["error"]
+
+
+async def test_network_exchange_list_is_capped_fastest_first(monkeypatch):
+    rows = [
+        {"ix_id": i, "asn": 13335, "name": f"IX-{i}", "speed": i * 1000}
+        for i in range(1, 251)
+    ]
+    fake = FakePDB({"net": {"data": [NET_RECORD]}, "netixlan": {"data": rows}})
+    monkeypatch.setattr(pdb, "_pdb_get", fake)
+
+    res = await mcp.call_tool("peeringdb_network", {"asn": 13335})
+    data = res.structured_content
+    speeds = [ix["speed_mbps"] for ix in data["network"]["exchanges"]]
+    assert len(speeds) == pdb._MAX_EXCHANGES
+    assert speeds[0] == 250_000 and speeds == sorted(speeds, reverse=True)
+    assert data["network"]["total_exchanges"] == 250
+    assert "100 fastest of 250" in data["note"]
+
+
+async def test_network_exchange_list_under_cap_has_no_note(monkeypatch):
+    fake = FakePDB({"net": {"data": [NET_RECORD]}, "netixlan": {"data": NETIXLAN_ROWS}})
+    monkeypatch.setattr(pdb, "_pdb_get", fake)
+
+    res = await mcp.call_tool("peeringdb_network", {"asn": 13335})
+    assert res.structured_content["network"]["total_exchanges"] == 2
+    assert res.structured_content["note"] == ""

@@ -81,7 +81,8 @@ def register_dns_tools(mcp: FastMCP) -> None:
         If the resolver returns SERVFAIL (which a validating resolver does
         when DNSSEC validation fails), this re-queries with the CD
         (Checking Disabled) bit to distinguish a genuine DNSSEC failure
-        from an unrelated server error.
+        from an unrelated server error. `error` is set when the resolver could
+        not answer at all (unreachable, timed out, or SERVFAIL either way).
         """
         record_type = record_type.upper()
         if record_type not in VALID_RECORD_TYPES:
@@ -118,6 +119,11 @@ def register_dns_tools(mcp: FastMCP) -> None:
             records, dnssec_status = _diagnose_servfail(
                 name, record_type, resolver, exc
             )
+            # Records recovered with the CD bit are a real (if unvalidated)
+            # answer; without them the lookup itself failed.
+            error = None
+            if not records:
+                error = f"Lookup via {resolver} failed: {exc}"
             return DNSLookupResult(
                 query_name=name,
                 query_type=record_type,
@@ -125,6 +131,7 @@ def register_dns_tools(mcp: FastMCP) -> None:
                 records=records,
                 dnssec=dnssec_status,
                 response_time_ms=round(elapsed, 2),
+                error=error,
             )
         elapsed = (time.monotonic() - start) * 1000
 
@@ -277,8 +284,12 @@ def _diagnose_servfail(
                         "validation failure."
                     ),
                 )
-    except Exception as exc:
-        logger.warning("CD-bit re-query of %s/%s failed: %s", name, record_type, exc)
+    except Exception as retry_exc:
+        # Must not reuse the name `exc`: Python unbinds it when this block ends,
+        # and the original failure is still needed below.
+        logger.warning(
+            "CD-bit re-query of %s/%s failed: %s", name, record_type, retry_exc
+        )
 
     return [], DNSSECStatus(
         enabled=False,

@@ -43,12 +43,15 @@ _BOGON_V6 = [
     ("64:ff9b::/96", "RFC 6052 — IPv4/IPv6 translation"),
     ("64:ff9b:1::/48", "RFC 8215 — IPv4/IPv6 translation"),
     ("100::/64", "RFC 6666 — Discard-only prefix"),
+    ("100:0:0:1::/64", "RFC 9780 — Dummy IPv6 prefix"),
     ("2001::/23", "RFC 2928 — IETF protocol assignments"),
     ("2001::/32", "RFC 4380 — Teredo"),
     ("2001:2::/48", "RFC 5180 — Benchmarking"),
     ("2001:db8::/32", "RFC 3849 — Documentation"),
     ("2001:10::/28", "RFC 4843 — ORCHID"),
     ("2002::/16", "RFC 7526 — Deprecated 6to4"),
+    ("3fff::/20", "RFC 9637 — Documentation"),
+    ("5f00::/16", "RFC 9602 — Segment Routing (SRv6) SIDs"),
     ("fc00::/7", "RFC 4193 — Unique local (ULA)"),
     ("fe80::/10", "RFC 4291 — Link-local"),
     ("ff00::/8", "RFC 4291 — Multicast"),
@@ -57,6 +60,13 @@ _BOGON_V6 = [
 # Pre-parse for fast lookups
 _BOGON_NETS_V4 = [(ipaddress.ip_network(p), desc) for p, desc in _BOGON_V4]
 _BOGON_NETS_V6 = [(ipaddress.ip_network(p), desc) for p, desc in _BOGON_V6]
+
+# IANA only allocates global unicast addresses from this block. Everything else is
+# special-purpose (listed above) or held in reserve, so it is never routable.
+_IPV6_GLOBAL_UNICAST = ipaddress.ip_network("2000::/3")
+_IPV6_UNALLOCATED = (
+    "outside 2000::/3 — RFC 4291 — Reserved by IETF, not allocated as global unicast"
+)
 
 # JSON numbers above 2^53 lose precision in JS-based clients. Emit such counts
 # (common for IPv6 ranges) as exact decimal strings instead.
@@ -393,7 +403,9 @@ def register_iptools(mcp: FastMCP) -> None:
 
         Tests against all IANA reserved ranges including RFC 1918 (private),
         RFC 6598 (CGNAT), RFC 5737 (documentation), multicast, loopback,
-        link-local, and other special-use prefixes.
+        link-local, and other special-use prefixes, plus IPv6 space outside
+        the global unicast block (2000::/3). It does not check whether a
+        prefix has actually been assigned to a network by an RIR.
 
         A bogon appearing in the global routing table usually indicates
         a misconfiguration or a hijack attempt.
@@ -415,6 +427,13 @@ def register_iptools(mcp: FastMCP) -> None:
             elif net.overlaps(bogon_net):
                 partial.append(f"{bogon_net} — {desc}")
 
+        # IPv6 space with no more specific entry above but outside 2000::/3.
+        if net.version == 6 and not matches:
+            if not net.overlaps(_IPV6_GLOBAL_UNICAST):
+                matches.append(_IPV6_UNALLOCATED)
+            elif not net.subnet_of(_IPV6_GLOBAL_UNICAST):
+                partial.append(_IPV6_UNALLOCATED)
+
         # Only flag as a bogon when the query is itself reserved. A large
         # aggregate (e.g. 100.0.0.0/8) that merely contains a smaller reserved
         # block (100.64.0.0/10) is mostly routable, so it is reported as a
@@ -429,7 +448,10 @@ def register_iptools(mcp: FastMCP) -> None:
                 f"{len(partial)} reserved range(s): {', '.join(partial)}. The rest is routable."
             )
         else:
-            detail = f"{query} is NOT a bogon. It is a globally routable {'IPv4' if net.version == 4 else 'IPv6'} prefix."
+            detail = (
+                f"{query} is NOT a bogon. It is outside every reserved "
+                f"IPv{net.version} range."
+            )
 
         return BogonCheckResult(
             query=query,

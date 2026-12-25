@@ -582,3 +582,29 @@ async def test_irr_as_set_expand_reports_whois_error(monkeypatch):
         data["error"]
         == "AS-TOP: whois query to whois.radb.net failed: TimeoutError: timed out"
     )
+
+
+async def test_irr_as_set_expand_caps_returned_members(monkeypatch):
+    names = ", ".join(f"AS{n}" for n in range(1500, 0, -1))
+    monkeypatch.setattr(irr, "_whois_query", _ok(f"as-set: AS-BIG\nmembers: {names}\n"))
+
+    res = await mcp.call_tool("irr_as_set_expand", {"as_set": "AS-BIG"})
+    data = res.structured_content
+    assert len(data["members"]) == irr._MAX_MEMBERS_RETURNED
+    # Numeric order: a lexicographic sort would put AS10 before AS2.
+    assert data["members"][:3] == ["AS1", "AS2", "AS3"]
+    assert data["total"] == 1500
+    assert "of 1500 member ASNs" in data["note"]
+    assert data["error"] is None
+
+
+async def test_irr_as_set_expand_says_when_expansion_limit_was_hit(monkeypatch):
+    monkeypatch.setattr(irr, "_MAX_SET_MEMBERS", 3)
+    monkeypatch.setattr(
+        irr, "_whois_query", _ok("as-set: AS-BIG\nmembers: AS1, AS2, AS3, AS4\n")
+    )
+
+    res = await mcp.call_tool("irr_as_set_expand", {"as_set": "AS-BIG"})
+    data = res.structured_content
+    assert data["total"] == 3
+    assert "3-ASN limit" in data["note"]

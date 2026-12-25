@@ -74,6 +74,11 @@ _ASN_PREFIX_CAP = 100
 # every 5 minutes; the full count is still reported via `total`.
 _MRT_FILE_CAP = 200
 
+# Cloudflare scores hijack confidence on a small open-ended scale, not 0-100: its
+# docs call 8 and above high. Whether 4 is low or medium differs between its docs
+# pages, so the default starts at 5, which is medium in both.
+_DEFAULT_MIN_CONFIDENCE = 5
+
 _DATA_TYPES = ("rib", "update")
 
 
@@ -378,10 +383,16 @@ def register_bgp_tools(mcp: FastMCP) -> None:
         Returns the AS name, announced prefixes (v4 and v6), upstream
         providers, and total prefix count. Use this to understand an
         AS's footprint on the Internet.
+
+        Each prefix list is capped at 100 entries; total_prefixes is the full
+        count and `note` says when the cap applied. `error` is set if the
+        prefix or the upstream lookup failed, so an empty list with no error
+        means there is genuinely nothing there.
         """
         name = _get_as_name(asn)
-        prefixes_v4, prefixes_v6, error = _get_announced_prefixes(asn)
-        upstreams = _get_upstreams(asn)
+        prefixes_v4, prefixes_v6, prefix_error = _get_announced_prefixes(asn)
+        upstreams, upstream_error = _get_upstreams(asn)
+        error = "; ".join(e for e in (prefix_error, upstream_error) if e) or None
 
         # A large transit AS announces tens of thousands of prefixes. Returning
         # them all would flood the model's context, so cap each list and report
@@ -426,8 +437,16 @@ def register_bgp_tools(mcp: FastMCP) -> None:
             Field(description="End date in ISO 8601"),
         ] = None,
         min_confidence: Annotated[
-            int, Field(description="Minimum confidence score (0-100)")
-        ] = 50,
+            int,
+            Field(
+                ge=0,
+                description=(
+                    "Minimum Cloudflare confidence score: roughly 1-4 low, 5-7 "
+                    "medium, 8 and above high. This is not a percentage; a value "
+                    "like 50 filters out every event."
+                ),
+            ),
+        ] = _DEFAULT_MIN_CONFIDENCE,
         max_results: Annotated[int, Field(description="Max events to return")] = 20,
     ) -> BGPHijackResult:
         """Search for BGP origin hijack events.
@@ -436,6 +455,10 @@ def register_bgp_tools(mcp: FastMCP) -> None:
         originate (based on RPKI, IRR, and historical data). Each event
         includes a confidence score, the hijacker and victim ASNs,
         affected prefixes, and duration.
+
+        By default only medium- and high-confidence events are returned
+        (score 5 and up). Pass min_confidence=8 for high confidence only, or
+        1 to include low-confidence events.
 
         Requires Cloudflare Radar API token (CLOUDFLARE_API_TOKEN).
         """
@@ -1391,8 +1414,15 @@ def _sort_prefixes(prefixes: list[str]) -> list[str]:
     return sorted(prefixes, key=key)
 
 
-def _get_upstreams(asn: int) -> list[int]:
-    """Get upstream ASNs. Tries RIPEstat first, then bgproutes.io topology."""
+def _get_upstreams(asn: int) -> tuple[list[int], str | None]:
+    """Get upstream ASNs. Tries RIPEstat first, then bgproutes.io topology.
+
+    Returns (upstreams, error). `error` is set when RIPEstat failed and
+    bgproutes.io could not stand in, so callers can tell "no upstreams" from
+    "could not check".
+    """
+    error: str | None = None
+
     # 1. RIPEstat (free, no key)
     try:
         data = ripestat_get(
@@ -1405,15 +1435,16 @@ def _get_upstreams(asn: int) -> list[int]:
             if neighbour.get("type") == "left":  # upstream
                 upstreams.append(neighbour.get("asn", 0))
         if upstreams:
-            return sorted(upstreams)
+            return sorted(upstreams), None
     except Exception as exc:
         logger.warning("RIPEstat asn-neighbours failed for AS%s: %s", asn, exc)
+        error = f"RIPEstat asn-neighbours lookup failed: {exc}"
 
     # 2. bgproutes.io topology (requires API key)
     api_key = _get_bgproutes_key()
     if api_key:
         result = _bgproutes_get_topology(api_key, asn)
         if result is not None:
-            return result
+            return result, None
 
-    return []
+    return [], error

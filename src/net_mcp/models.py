@@ -46,6 +46,10 @@ class DNSLookupResult(BaseModel):
     records: list[DNSRecord] = Field(description="Answer records (empty if none)")
     dnssec: DNSSECStatus = Field(description="DNSSEC status of the answer")
     response_time_ms: float = Field(description="Round-trip time in milliseconds")
+    error: str | None = Field(
+        default=None,
+        description="Set when the resolver could not answer (unreachable, timed out or SERVFAIL); empty records then do not mean the name has none",
+    )
 
 
 class DelegationStep(BaseModel):
@@ -305,7 +309,9 @@ class ASNInfo(BaseModel):
 
 class BGPHijackEvent(BaseModel):
     id: int = Field(description="Cloudflare Radar event ID")
-    confidence_score: float = Field(description="Detection confidence, 0-100")
+    confidence_score: float = Field(
+        description="Detection confidence: roughly 1-4 low, 5-7 medium, 8 and above high (not a percentage)"
+    )
     hijacker_asn: int = Field(
         description="AS that announced the prefix without authorisation"
     )

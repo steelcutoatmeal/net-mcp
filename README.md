@@ -259,7 +259,7 @@ uv run ruff check src tests      # lint (CI enforces)
 uv run ruff format src tests     # format
 ```
 
-Tests never touch the network: they monkeypatch the HTTP helpers on each tool module and call tools in-process via `mcp.call_tool`. CI runs lint, format check, and tests on Python 3.10, 3.12, and 3.14.
+Tests never touch the network: they monkeypatch the HTTP helpers on each tool module and call tools in-process via `mcp.call_tool`. CI runs lint, format check, and tests on Python 3.11, 3.12, and 3.14.
 
 ## License
 

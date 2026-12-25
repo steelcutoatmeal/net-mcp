@@ -21,7 +21,7 @@ import ipaddress
 import json
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlparse
@@ -285,7 +285,9 @@ def register_bgp_tools(mcp: FastMCP) -> None:
         For RIB lookups: shows all routes for the prefix at that snapshot.
         For update lookups: shows announcements and withdrawals during the window.
 
-        Note: RIB files are ~400MB and take 30-60s to download and parse.
+        Note: RIB files are ~400MB. Nearly all of the wait is the download
+        (about 45s on a fast link, longer on a slow one); parsing takes a few
+        seconds, and files already in the local cache skip the download.
         Update files are ~3MB and parse in seconds. Prefer 'update' for
         narrow time windows and 'rib' for full routing state.
         """
@@ -1026,7 +1028,9 @@ def _mrt_search(
                 "RIB files are full routing table snapshots (~400MB). They are "
                 "created every 8 hours at 00:00, 08:00, 16:00 UTC. Use "
                 "bgp_historical_lookup with data_type='rib' to parse one for "
-                "a specific prefix. Parsing takes 30-60s due to file size."
+                "a specific prefix. The first lookup has to download the file "
+                "(about 45s on a fast link); parsing takes a few seconds and "
+                "cached files are reused."
             )
         else:
             tip = (
@@ -1140,9 +1144,7 @@ def _bgp_historical_lookup(
 
                 ts = elem.timestamp
                 ts_str = (
-                    datetime.fromtimestamp(ts, tz=timezone.utc).strftime(
-                        "%Y-%m-%dT%H:%M:%S"
-                    )
+                    datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%dT%H:%M:%S")
                     if ts
                     else ""
                 )

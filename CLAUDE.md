@@ -67,4 +67,4 @@ asyncio.run(main())
 3. Put backend calls in `_`-prefixed module-level helpers so tests can monkeypatch them.
 4. Add an offline test in `tests/test_<domain>.py`: monkeypatch `ripestat_get`/`cloudflare_get`/the helper on the tool module (they are imported by name, so patch `net_mcp.tools.<domain>.ripestat_get`), then `await mcp.call_tool(...)` and assert on `structured_content`.
 5. `tests/test_server.py` will fail if the tool lacks tags, a description, an output schema, or a parameter description.
-6. Run `uv run ruff check --fix` and `uv run ruff format` before committing; CI runs both plus pytest on 3.10/3.12/3.14.
+6. Run `uv run ruff check --fix` and `uv run ruff format` before committing; CI runs both plus pytest on 3.11/3.12/3.14.

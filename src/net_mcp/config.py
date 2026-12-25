@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import tomllib
 from pathlib import Path
 
 _config: NetMCPConfig | None = None
@@ -102,11 +103,6 @@ def _load_config_file() -> dict:
 
     for path in candidates:
         if path.is_file():
-            try:
-                import tomllib
-            except ImportError:
-                import tomli as tomllib  # type: ignore[no-redef]
-
             with open(path, "rb") as f:
                 return tomllib.load(f)
 
